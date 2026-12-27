@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Update Drupal core to 11.5 #1136](https://github.com/farmOS/farmOS/pull/1136)
 - [Update PHP GEOS and GeoPHP #1138](https://github.com/farmOS/farmOS/pull/1138)
 
+### Fixed
+
+- Fix archived field default value mismatch on sites updated from v3.
+
 ### Removed
 
 - [Drop support for ARM32 (`linux/arm/v7`) Docker images #1139](https://github.com/farmOS/farmOS/pull/1139)
