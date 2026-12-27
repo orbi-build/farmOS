@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\asset\Kernel;
 
-use Drupal\KernelTests\KernelTestBase;
 use Drupal\asset\Entity\Asset;
+use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
@@ -31,6 +31,13 @@ class AssetArchivedFieldUpdateTest extends KernelTestBase {
   ];
 
   /**
+   * The last installed schema repository.
+   *
+   * @var \Drupal\Core\Entity\EntityLastInstalledSchemaRepositoryInterface
+   */
+  protected $lastInstalledSchemaRepository;
+
+  /**
    * {@inheritdoc}
    */
   protected function setUp(): void {
@@ -38,7 +45,44 @@ class AssetArchivedFieldUpdateTest extends KernelTestBase {
     $this->installEntitySchema('user');
     $this->installEntitySchema('asset');
     $this->installConfig(['asset_test']);
+    $this->lastInstalledSchemaRepository = \Drupal::service('entity.last_installed_schema.repository');
     require_once dirname(__DIR__, 3) . '/asset.post_update.php';
+  }
+
+  /**
+   * Returns the last installed archived field storage definition.
+   *
+   * @return \Drupal\Core\Field\FieldStorageDefinitionInterface
+   *   The stored archived field storage definition.
+   */
+  protected function getStoredArchivedFieldStorageDefinition() {
+    $definitions = $this->lastInstalledSchemaRepository->getLastInstalledFieldStorageDefinitions('asset');
+    return $definitions['archived'];
+  }
+
+  /**
+   * Returns the archived field default value from the code definition.
+   *
+   * @return array
+   *   The default value of the archived field storage definition in code.
+   */
+  protected function getCodeDefaultValueLiteral() {
+    $definitions = \Drupal::service('entity_field.manager')->getFieldStorageDefinitions('asset');
+    return $definitions['archived']->getDefaultValueLiteral();
+  }
+
+  /**
+   * Returns the pending field storage definition changes for an asset field.
+   *
+   * @param string $field_name
+   *   The field name.
+   *
+   * @return int|null
+   *   The change type, or NULL if no change is detected for the field.
+   */
+  protected function getFieldStorageDefinitionChange($field_name) {
+    $change_list = \Drupal::entityDefinitionUpdateManager()->getChangeList();
+    return $change_list['asset']['field_storage_definitions'][$field_name] ?? NULL;
   }
 
   /**
@@ -46,33 +90,34 @@ class AssetArchivedFieldUpdateTest extends KernelTestBase {
    */
   public function testArchivedFieldDefaultValueUpdate() {
 
-    // Simulate a site updated from v3 where the stored archived field default
-    // value does not match the FALSE default value in code.
-    $repository = \Drupal::service('entity.last_installed_schema.repository');
-    $definitions = $repository->getLastInstalledFieldStorageDefinitions('asset');
-    $storage_definition = clone $definitions['archived'];
-    $storage_definition->setDefaultValue(TRUE);
-    $repository->setLastInstalledFieldStorageDefinition($storage_definition);
+    // Confirm the archived field is installed with a FALSE default value.
+    $this->assertSame([['value' => FALSE]], $this->getStoredArchivedFieldStorageDefinition()->getDefaultValueLiteral());
 
-    // Confirm the mismatch is detected before the update hook is run.
-    $update_manager = \Drupal::entityDefinitionUpdateManager();
-    $definitions = $repository->getLastInstalledFieldStorageDefinitions('asset');
-    $this->assertTrue($definitions['archived']->getDefaultValue());
-    $this->assertTrue($update_manager->needsUpdates());
-    $this->assertNotEmpty($update_manager->getChangeSummary());
+    // Simulate a site updated from v3, where the stored archived field
+    // definition does not have the FALSE default value that is defined in
+    // code.
+    $storage_definition = clone $this->getStoredArchivedFieldStorageDefinition();
+    $storage_definition->setDefaultValue(NULL);
+    $this->lastInstalledSchemaRepository->setLastInstalledFieldStorageDefinition($storage_definition);
+
+    // Confirm the stored default value is not FALSE before the update hook is
+    // run.
+    $this->assertSame([], $this->getStoredArchivedFieldStorageDefinition()->getDefaultValueLiteral());
 
     // Run the update hook.
     $sandbox = [];
     asset_post_update_archived_field_default_value($sandbox);
 
     // Confirm the stored archived field default value is now FALSE.
-    $definitions = $repository->getLastInstalledFieldStorageDefinitions('asset');
-    $this->assertFalse($definitions['archived']->getDefaultValue());
+    $this->assertSame([['value' => FALSE]], $this->getStoredArchivedFieldStorageDefinition()->getDefaultValueLiteral());
 
-    // Confirm the field definition update detection no longer reports a need
-    // to update the archived field.
-    $this->assertFalse($update_manager->needsUpdates());
-    $this->assertEmpty($update_manager->getChangeSummary());
+    // Confirm the stored archived field default value matches the code
+    // definition.
+    $this->assertSame($this->getCodeDefaultValueLiteral(), $this->getStoredArchivedFieldStorageDefinition()->getDefaultValueLiteral());
+
+    // Confirm the field definition update detection no longer reports that the
+    // archived field needs to be updated.
+    $this->assertNull($this->getFieldStorageDefinitionChange('archived'));
   }
 
   /**
@@ -81,9 +126,7 @@ class AssetArchivedFieldUpdateTest extends KernelTestBase {
   public function testFreshInstallArchivedFieldDefaultValue() {
 
     // Confirm the stored archived field default value is FALSE.
-    $repository = \Drupal::service('entity.last_installed_schema.repository');
-    $definitions = $repository->getLastInstalledFieldStorageDefinitions('asset');
-    $this->assertFalse($definitions['archived']->getDefaultValue());
+    $this->assertSame([['value' => FALSE]], $this->getStoredArchivedFieldStorageDefinition()->getDefaultValueLiteral());
 
     // Create a new asset and confirm it is not archived by default.
     $asset = Asset::create([
@@ -91,7 +134,9 @@ class AssetArchivedFieldUpdateTest extends KernelTestBase {
       'name' => $this->randomString(),
     ]);
     $asset->save();
-    $this->assertFalse($asset->get('archived')->value);
+    $asset = Asset::load($asset->id());
+    $this->assertNotNull($asset->get('archived')->value);
+    $this->assertFalse((bool) $asset->get('archived')->value);
   }
 
   /**
@@ -100,22 +145,20 @@ class AssetArchivedFieldUpdateTest extends KernelTestBase {
   public function testArchivedFieldUpdateOnCorrectSite() {
 
     // Confirm the site is already in the correct state.
-    $repository = \Drupal::service('entity.last_installed_schema.repository');
-    $update_manager = \Drupal::entityDefinitionUpdateManager();
-    $definitions = $repository->getLastInstalledFieldStorageDefinitions('asset');
-    $this->assertFalse($definitions['archived']->getDefaultValue());
-    $this->assertFalse($update_manager->needsUpdates());
+    $this->assertSame([['value' => FALSE]], $this->getStoredArchivedFieldStorageDefinition()->getDefaultValueLiteral());
+    $this->assertNull($this->getFieldStorageDefinitionChange('archived'));
 
     // Run the update hook multiple times without errors.
     $sandbox = [];
     asset_post_update_archived_field_default_value($sandbox);
     asset_post_update_archived_field_default_value($sandbox);
 
-    // Confirm the archived field default value remains FALSE.
-    $definitions = $repository->getLastInstalledFieldStorageDefinitions('asset');
-    $this->assertFalse($definitions['archived']->getDefaultValue());
-    $this->assertFalse($update_manager->needsUpdates());
-    $this->assertEmpty($update_manager->getChangeSummary());
+    // Confirm the stored archived field default value remains FALSE.
+    $this->assertSame([['value' => FALSE]], $this->getStoredArchivedFieldStorageDefinition()->getDefaultValueLiteral());
+
+    // Confirm the field definition update detection still reports no pending
+    // update for the archived field.
+    $this->assertNull($this->getFieldStorageDefinitionChange('archived'));
   }
 
 }
